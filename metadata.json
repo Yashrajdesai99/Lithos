@@ -1,0 +1,8 @@
+{
+  "name": "Remix: Lithos: Layers of Time",
+  "description": "Interactive geology hero section with a cursor-following spotlight and NovaPlay, a high-fidelity digital storefront for a premium video game platform with neon accents.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
