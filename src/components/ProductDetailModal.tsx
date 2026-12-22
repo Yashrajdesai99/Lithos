@@ -3,8 +3,10 @@ import { motion } from 'motion/react';
 import { X, Shield, Truck, Sparkles, RefreshCw, Star, Info, MessageSquare, ArrowRight, ShoppingCart, Search, Image as ImageIcon, Globe, ExternalLink, Eye } from 'lucide-react';
 import { Product } from '../types';
 import { products } from '../data/products';
-import { getOptimizedImageUrl } from '../utils/imageOptimizer';
+import { getOptimizedImageUrl, FALLBACK_TECH_IMAGE } from '../utils/imageOptimizer';
 import { ProductSkeleton } from './ProductSkeleton';
+import { GlassActionButton, GlassCounter, GlassTabs } from './liquid-glass';
+import { RangeSlider } from './liquid-glass/controls/RangeSlider';
 
 interface ProductDetailModalProps {
   product: Product;
@@ -67,10 +69,12 @@ export default function ProductDetailModal({
   };
 
   useEffect(() => {
-    if (activeTab === 'realtime' && !realtimeData) {
+    if (activeTab === 'realtime' && !realtimeData && !realtimeError && !realtimeLoading) {
       fetchRealtimeData();
     }
-  }, [activeTab, product.id, realtimeData]);
+  }, [activeTab, product.id, realtimeData, realtimeError, realtimeLoading]);
+
+  const normalizeAngle = (angle: number) => ((angle % 360) + 360) % 360;
 
   const handleMouseDown = (e: React.MouseEvent) => {
     setIsDragging(true);
@@ -80,7 +84,7 @@ export default function ProductDetailModal({
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!isDragging) return;
     const diff = e.clientX - startX;
-    setRotation((prev) => (prev + diff * 0.5) % 360);
+    setRotation((prev) => normalizeAngle(prev + diff * 0.5));
     setStartX(e.clientX);
   };
 
@@ -88,27 +92,50 @@ export default function ProductDetailModal({
     setIsDragging(false);
   };
 
+  const handleTouchStart = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    setIsDragging(true);
+    setStartX(touch.clientX);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (!isDragging) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const diff = touch.clientX - startX;
+    setRotation((prev) => normalizeAngle(prev + diff * 0.6));
+    setStartX(touch.clientX);
+  };
+
   return (
-    <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[200] flex items-center justify-center p-4 overflow-y-auto">
+    <div
+      className="fixed inset-0 bg-black/80 backdrop-blur-md z-80 flex items-center justify-center p-4 overflow-y-auto"
+      onClick={onClose}
+    >
       <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 20 }}
+        initial={{ opacity: 0, scale: 0.93, y: 24 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.95, y: 20 }}
-        className="bg-neutral-950 border border-neutral-800 rounded-3xl w-full max-w-5xl overflow-hidden shadow-2xl flex flex-col my-8"
+        exit={{ opacity: 0, scale: 0.95, y: 18 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 30, mass: 0.85 }}
+        onClick={(e) => e.stopPropagation()}
+        className="optical-glass-strong rounded-[30px] w-full max-w-5xl overflow-hidden flex flex-col my-8"
       >
         {/* Header */}
-        <div className="p-5 border-b border-neutral-900 flex justify-between items-center bg-neutral-950">
-          <div>
-            <span className="text-[10px] text-neutral-500 font-bold tracking-widest uppercase font-mono">
-              Lithos Premium Hardware
+        <div className="px-6 py-5 border-b border-white/[0.08] flex justify-between items-center gap-4">
+          <div className="min-w-0">
+            <span className="text-xs font-mono text-[#ff073a] block">
+              {product.brand} · {product.category}
             </span>
-            <h2 className="text-white text-base sm:text-lg font-bold font-playfair italic">
+            <h2 className="text-white text-lg sm:text-xl font-display font-semibold truncate">
               {product.name}
             </h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="text-neutral-400 hover:text-white bg-neutral-900 border border-neutral-800 p-2 rounded-full cursor-pointer transition-colors"
+            aria-label="Close product details"
+            className="text-neutral-400 hover:text-white hover:bg-white/[0.08] p-2 rounded-full cursor-pointer transition-colors shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -117,23 +144,25 @@ export default function ProductDetailModal({
         {/* Core Layout Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8 p-6 sm:p-8">
           {/* Left Panel: 360 Rotate View */}
-          <div className="flex flex-col space-y-4">
+          <div className="flex flex-col space-y-5">
             <div
               onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}
               onMouseUp={handleMouseUp}
               onMouseLeave={handleMouseUp}
-              className="relative aspect-square rounded-2xl bg-neutral-900 border border-neutral-800 flex items-center justify-center p-6 cursor-grab active:cursor-grabbing overflow-hidden group select-none"
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleMouseUp}
+              className="relative aspect-square rounded-[24px] bg-[#08080c] border border-white/[0.08] flex items-center justify-center p-4 cursor-grab active:cursor-grabbing overflow-hidden group select-none [perspective:1100px]"
             >
-              <div className="absolute top-3 left-3 bg-neutral-950 border border-neutral-800 text-[10px] text-neutral-400 px-3 py-1 rounded-full flex items-center gap-1.5 z-10">
-                <RefreshCw className="w-3 h-3 animate-spin" style={{ animationDuration: '6s' }} />
-                <span>360° INTERACTIVE STAGE (DRAG TO ROTATE)</span>
-              </div>
+              <span className="absolute top-3.5 left-4 text-[11px] font-mono text-neutral-400 flex items-center gap-1.5 z-10">
+                <RefreshCw className="w-3 h-3 text-[#ff073a]" />
+                <span>Drag to rotate · 360°</span>
+              </span>
 
               {customImage && (
-                <div className="absolute top-11 left-3 bg-emerald-950/95 border border-emerald-500/30 text-[9px] text-emerald-400 font-bold px-3 py-1 rounded-full flex items-center gap-1.5 z-20 font-mono">
-                  <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping" />
-                  <span>LIVE PRODUCT PHOTO ACTIVE</span>
+                <div className="absolute top-11 left-3 bg-emerald-950/95 border border-emerald-500/30 text-[10px] text-emerald-300 font-semibold px-3 py-1 rounded-full flex items-center gap-1.5 z-20 font-mono">
+                  <span>Custom photo</span>
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -147,7 +176,7 @@ export default function ProductDetailModal({
               )}
 
               {/* Holographic light rings behind */}
-              <div className="absolute inset-0 bg-radial-gradient from-[#ff073a]/5 to-transparent pointer-events-none" />
+              <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.045),transparent_70%)] pointer-events-none" />
 
               {!imageLoaded && (
                 <div className="absolute inset-0 flex items-center justify-center p-6">
@@ -158,49 +187,61 @@ export default function ProductDetailModal({
               )}
 
               <img
-                src={getOptimizedImageUrl(customImage || product.image, 450, 75)}
+                src={getOptimizedImageUrl(customImage || product.image, 680, 86)}
                 alt={product.name}
-                style={{ 
+                style={{
                   transform: `rotateY(${rotation}deg)`,
+                  transformStyle: 'preserve-3d',
                   opacity: imageLoaded ? 1 : 0,
-                  transition: 'opacity 0.3s ease-in-out'
+                  transition: 'opacity 0.3s ease-in-out',
                 }}
-                className="w-4/5 h-4/5 object-cover rounded-xl shadow-2xl transition-transform duration-75"
+                className="w-full h-full object-contain rounded-xl drop-shadow-2xl transition-transform duration-75"
                 loading="lazy"
                 referrerPolicy="no-referrer"
                 onLoad={() => setImageLoaded(true)}
+                onError={(e) => {
+                  const target = e.currentTarget;
+                  if (target.src !== FALLBACK_TECH_IMAGE) {
+                    target.src = FALLBACK_TECH_IMAGE;
+                  }
+                  setImageLoaded(true);
+                }}
               />
             </div>
 
-            {/* Rotation slider */}
-            <div className="space-y-1">
-              <div className="flex justify-between text-[10px] text-neutral-400 font-mono font-bold">
-                <span>ANGLE: {Math.round(rotation)}°</span>
-                <span className="text-neutral-500">STABILIZED SYSTEM</span>
+            {/* Native liquid-glass 360° rotation slider */}
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-[11px] text-neutral-400 font-mono tabular-nums">
+                <span>View Angle</span>
+                <span className="text-neutral-200">{Math.round(rotation)}°</span>
               </div>
-              <input
-                type="range"
+              <RangeSlider
+                theme="dark"
+                color="#ff073a"
+                size="sm"
+                label="Rotation Angle"
                 min={0}
                 max={360}
+                step={1}
                 value={Math.round(rotation)}
-                onChange={(e) => setRotation(Number(e.target.value))}
-                className="w-full accent-[#ff073a] cursor-pointer bg-neutral-900 h-1.5 rounded-lg"
+                onChange={(val) => setRotation(val)}
+                showValue={false}
               />
             </div>
 
-            {/* Quick trust metrics */}
-            <div className="grid grid-cols-3 gap-2.5 pt-2">
-              <div className="bg-neutral-900/40 border border-neutral-900/60 p-3 rounded-xl text-center">
+            {/* Clean hairline trust metrics (no nested boxes) */}
+            <div className="grid grid-cols-3 divide-x divide-white/[0.08] pt-3 border-t border-white/[0.08]">
+              <div className="px-2 text-center">
                 <Shield className="w-4 h-4 text-[#ff073a] mx-auto mb-1" />
-                <span className="text-[9px] text-neutral-400 block font-mono">3 YEAR WARRANTY</span>
+                <span className="text-[10px] text-neutral-300 block">3-Year Warranty</span>
               </div>
-              <div className="bg-neutral-900/40 border border-neutral-900/60 p-3 rounded-xl text-center">
+              <div className="px-2 text-center">
                 <Truck className="w-4 h-4 text-[#ff073a] mx-auto mb-1" />
-                <span className="text-[9px] text-neutral-400 block font-mono">FREE EXPRESS SHIPPING</span>
+                <span className="text-[10px] text-neutral-300 block">Express Shipping</span>
               </div>
-              <div className="bg-neutral-900/40 border border-neutral-900/60 p-3 rounded-xl text-center">
+              <div className="px-2 text-center">
                 <Sparkles className="w-4 h-4 text-[#ff073a] mx-auto mb-1" />
-                <span className="text-[9px] text-neutral-400 block font-mono">CERTIFIED RIG-GRADE</span>
+                <span className="text-[10px] text-neutral-300 block">Rig-Grade Check</span>
               </div>
             </div>
           </div>
@@ -209,11 +250,11 @@ export default function ProductDetailModal({
           <div className="flex flex-col space-y-6">
             <div>
               <div className="flex justify-between items-baseline mb-2">
-                <span className="text-[#ff073a] text-2xl font-bold font-mono">
-                  ₹{product.price.toLocaleString('en-IN')}
+                <span className="text-[#ff073a] text-2xl font-bold font-mono inline-flex items-center">
+                  ₹<GlassCounter value={product.price} follow locales="en-IN" />
                 </span>
                 {product.originalPrice > product.price && (
-                  <span className="text-neutral-500 text-sm line-through font-mono">
+                  <span className="text-neutral-500 text-sm line-through font-mono tabular-nums">
                     ₹{product.originalPrice.toLocaleString('en-IN')}
                   </span>
                 )}
@@ -223,35 +264,35 @@ export default function ProductDetailModal({
               </p>
             </div>
 
-            {/* Navigation Tabs */}
-            <div className="flex border-b border-neutral-900 gap-1 overflow-x-auto scrollbar-none">
-              {(['specs', 'benchmarks', 'reviews', 'qna', 'realtime'] as const).map((tab) => (
-                <button
-                  key={tab}
-                  onClick={() => setActiveTab(tab)}
-                  className={`text-xs font-bold uppercase tracking-wider px-4 py-2.5 border-b-2 cursor-pointer transition-all flex items-center gap-1.5 whitespace-nowrap ${
-                    activeTab === tab
-                      ? 'border-[#ff073a] text-white'
-                      : 'border-transparent text-neutral-500 hover:text-neutral-300'
-                  }`}
-                >
-                  {tab === 'realtime' && <Globe className="w-3 h-3 text-[#ff073a]" />}
-                  {tab === 'qna' ? 'Q&A' : tab === 'realtime' ? '⚡ Live Web Info' : tab}
-                </button>
-              ))}
+            {/* Navigation Tabs — traveling liquid glass lens */}
+            <div className="max-w-full overflow-x-auto scrollbar-none pb-1">
+              <GlassTabs<'specs' | 'benchmarks' | 'reviews' | 'qna' | 'realtime'>
+                aria-label="Product details sections"
+                size="sm"
+                highlightClassName="bg-[#ff073a]"
+                value={activeTab}
+                onValueChange={setActiveTab}
+                options={[
+                  { value: 'specs', label: 'Specs' },
+                  { value: 'benchmarks', label: 'Bench' },
+                  { value: 'reviews', label: 'Reviews' },
+                  { value: 'qna', label: 'Q&A' },
+                  { value: 'realtime', label: 'Live', icon: <Globe className="w-3 h-3" /> },
+                ]}
+              />
             </div>
 
-            {/* Tab content containers */}
-            <div className="flex-1 bg-neutral-900/20 rounded-2xl border border-neutral-900 p-5 min-h-[220px] max-h-[300px] overflow-y-auto custom-scrollbar">
+            {/* Tab content containers — clean frosted inset */}
+            <div className="flex-1 optical-glass-inset rounded-2xl p-5 min-h-[220px] max-h-[300px] overflow-y-auto custom-scrollbar">
               {activeTab === 'specs' && (
-                <div className="space-y-3">
+                <div className="divide-y divide-white/[0.06]">
                   {Object.entries(product.specifications).map(([key, val]) => (
                     <div
                       key={key}
-                      className="flex justify-between py-1.5 border-b border-neutral-900 text-xs sm:text-sm"
+                      className="flex justify-between py-2.5 text-xs sm:text-sm gap-4"
                     >
-                      <span className="text-neutral-400 font-medium">{key}</span>
-                      <span className="text-white font-mono font-bold text-right pl-4">
+                      <span className="text-neutral-400">{key}</span>
+                      <span className="text-white font-mono font-medium text-right">
                         {val.toString()}
                       </span>
                     </div>
@@ -500,45 +541,67 @@ export default function ProductDetailModal({
               )}
             </div>
 
-            {/* Actions */}
+            {/* Actions — droplet-merge liquid glass action button */}
             <div className="flex gap-3">
-              <button
-                onClick={() => onAddToCart(product)}
-                className="flex-1 bg-[#ff073a] hover:bg-[#cc002e] text-white py-3.5 rounded-full font-bold text-xs sm:text-sm cursor-pointer transition-all flex items-center justify-center gap-2 shadow-lg shadow-[#ff073a]/10"
-              >
-                <ShoppingCart className="w-4 h-4" /> Add to Shopping Cart
-              </button>
+              {product.stockAvailability ? (
+                <GlassActionButton
+                  material="tinted"
+                  size="lg"
+                  icon={<ShoppingCart className="w-4 h-4" />}
+                  pendingLabel="Adding"
+                  successLabel="Added to Cart"
+                  resetAfter={1800}
+                  onAction={() => {
+                    onAddToCart(product);
+                    return new Promise<void>((r) => setTimeout(r, 320));
+                  }}
+                  className="flex-1 bg-[#ff073a] text-white font-semibold text-xs sm:text-sm"
+                >
+                  Add to Shopping Cart
+                </GlassActionButton>
+              ) : (
+                <span className="flex-1 text-center py-3 bg-white/[0.04] border border-white/[0.08] text-neutral-500 rounded-full text-xs sm:text-sm font-semibold">
+                  Currently Out of Stock
+                </span>
+              )}
             </div>
           </div>
         </div>
 
         {/* Bottom Suggested Accessories section */}
         {similarProducts.length > 0 && (
-          <div className="bg-neutral-950 p-6 border-t border-neutral-900">
-            <h4 className="text-white text-xs font-bold uppercase tracking-wider mb-4 font-mono">
-              Related Premium Addons
+          <div className="bg-black/30 px-6 sm:px-8 py-5 border-t border-white/[0.08]">
+            <h4 className="text-neutral-300 text-xs font-medium mb-3.5">
+              Related Hardware
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               {similarProducts.map((p) => (
-                <div
+                <button
+                  type="button"
                   key={p.id}
                   onClick={() => onSelectProduct(p)}
-                  className="bg-neutral-900/40 hover:bg-neutral-900 border border-neutral-900 p-3 rounded-xl flex items-center gap-3 cursor-pointer transition-colors"
+                  className="bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.07] hover:border-white/[0.16] p-3 rounded-2xl flex items-center gap-3 cursor-pointer transition-colors text-left"
                 >
                   <img
-                    src={getOptimizedImageUrl(p.image, 80, 60)}
+                    src={getOptimizedImageUrl(p.image, 96, 70)}
                     alt={p.name}
-                    className="w-12 h-12 rounded object-cover bg-neutral-950 border border-neutral-800"
+                    className="w-12 h-12 rounded-xl object-contain bg-black/40 p-1 shrink-0"
                     loading="lazy"
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const target = e.currentTarget;
+                      if (target.src !== FALLBACK_TECH_IMAGE) {
+                        target.src = FALLBACK_TECH_IMAGE;
+                      }
+                    }}
                   />
-                  <div className="truncate">
-                    <p className="text-white text-xs font-bold truncate">{p.name}</p>
-                    <p className="text-[#ff073a] text-[11px] font-mono font-bold mt-0.5">
+                  <div className="min-w-0">
+                    <p className="text-white text-xs font-semibold truncate">{p.name}</p>
+                    <p className="text-neutral-300 text-[11px] font-mono tabular-nums mt-0.5">
                       ₹{p.price.toLocaleString('en-IN')}
                     </p>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           </div>

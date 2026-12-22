@@ -1,18 +1,25 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   CreditCard, QrCode, Ticket, Check, ShieldCheck, Heart, Sparkles, 
   MessageSquare, ExternalLink, ShoppingCart, Star, Award, Layers 
 } from 'lucide-react';
 import { Product } from '../types';
+import { getOptimizedImageUrl, FALLBACK_TECH_IMAGE } from '../utils/imageOptimizer';
+import { GlassBadge, GlassButton, GlassCounter, GlassTabs, GlassSlideToConfirm } from './liquid-glass';
+import { GlassSelect } from './liquid-glass/glass-select';
+import { RangeSlider } from './liquid-glass/controls/RangeSlider';
+import { Switch } from './liquid-glass/controls/Switch';
 
 interface ExtraFeaturesProps {
   cartTotal: number;
   coupons: { code: string; discount: number; active: boolean }[];
-  onApplyCoupon: (discount: number) => void;
+  onApplyCoupon: (discount: number, code?: string) => void;
   onShowNotification?: (msg: string, type?: 'info' | 'success' | 'warning') => void;
   products?: Product[];
   onAddToCart?: (product: Product) => void;
+  defaultCalcMode?: 'hot' | 'cart';
+  onCheckoutComplete?: (amount: number, method: string) => void;
 }
 
 export default function ExtraFeatures({ 
@@ -21,18 +28,26 @@ export default function ExtraFeatures({
   onApplyCoupon, 
   onShowNotification,
   products = [],
-  onAddToCart
+  onAddToCart,
+  defaultCalcMode = 'hot',
+  onCheckoutComplete
 }: ExtraFeaturesProps) {
   // EMI Calculator state
   const [emiMonths, setEmiMonths] = useState<number>(12);
-  const [emiRate, setEmiRate] = useState<number>(13.5); // 13.5% APR
+  const [applyDownPayment, setApplyDownPayment] = useState<boolean>(false);
+  const emiRate = 13.5; // Standard APR for 6+ months
+  const effectiveRate = emiMonths === 3 ? 0 : emiRate;
   const [showPaymentQr, setShowPaymentQr] = useState<boolean>(false);
   const [scanned, setScanned] = useState<boolean>(false);
 
   // Hot products filtering (Printers and Combos highlighted as requested)
   const hotProducts = products.filter(p => p.category === 'Printers' || p.category === 'Combos');
-  const [calcMode, setCalcMode] = useState<'cart' | 'hot'>('hot'); // default to hot products to highlight printers & combos
+  const [calcMode, setCalcMode] = useState<'cart' | 'hot'>(defaultCalcMode);
   const [selectedProductId, setSelectedProductId] = useState<string>('');
+
+  useEffect(() => {
+    setCalcMode(defaultCalcMode);
+  }, [defaultCalcMode]);
 
   // Determine active target for calculation
   const defaultProduct = hotProducts[0] || products[0];
@@ -40,37 +55,55 @@ export default function ExtraFeatures({
     ? products.find(p => p.id === selectedProductId) 
     : defaultProduct;
 
-  const emiPrinciple = calcMode === 'hot' && activeProduct 
+  const basePrincipal = calcMode === 'hot' && activeProduct 
     ? activeProduct.price 
     : (cartTotal > 0 ? cartTotal : 120000);
+  const downPaymentAmount = applyDownPayment ? Math.round(basePrincipal * 0.2) : 0;
+  const emiPrincipal = Math.max(0, basePrincipal - downPaymentAmount);
 
-  // EMI math helper
+  const productSelectOptions = [
+    ...hotProducts.filter(p => p.category === 'Combos'),
+    ...hotProducts.filter(p => p.category === 'Printers'),
+    ...products.filter(p => p.category !== 'Printers' && p.category !== 'Combos').slice(0, 10),
+  ].map((p) => ({
+    value: p.id,
+    label: `${p.name} — ₹${p.price.toLocaleString('en-IN')}`,
+  }));
+
+  // EMI math helper (handles 0% No-Cost EMI properly)
   const calculateEmi = () => {
-    const p = emiPrinciple;
-    const r = (emiRate / 12) / 100; // Monthly rate
-    const n = emiMonths; // Months
+    const p = emiPrincipal;
+    const n = emiMonths;
+    if (effectiveRate === 0) {
+      return Math.round(p / n);
+    }
+    const r = (effectiveRate / 12) / 100;
     const emi = (p * r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
     return isNaN(emi) ? 0 : Math.round(emi);
   };
 
   const emiAmount = calculateEmi();
+  const totalInterest = Math.max(0, Math.round((emiAmount * emiMonths) - emiPrincipal));
   const activeCoupons = coupons.filter(c => c.active);
 
-  const handleApplyCouponCode = (discount: number) => {
-    onApplyCoupon(discount);
+  const handleApplyCouponCode = (discount: number, code: string) => {
+    onApplyCoupon(discount, code);
   };
 
   const handleSimulatePayment = () => {
-    setScanned(true);
-    setTimeout(() => {
-      setShowPaymentQr(false);
-      setScanned(false);
-      if (onShowNotification) {
-        onShowNotification('Secure UPI Payment simulated successfully! Your order has been registered.', 'success');
-      } else {
-        alert('Secure UPI Payment simulated successfully! Your order has been registered.');
-      }
-    }, 2000);
+    const paidAmount = cartTotal;
+    return new Promise<void>((resolve) => {
+      setTimeout(() => {
+        setScanned(true);
+        resolve();
+        setTimeout(() => {
+          setShowPaymentQr(false);
+          setScanned(false);
+          onCheckoutComplete?.(paidAmount, 'UPI QR');
+          onShowNotification?.('Simulated UPI payment complete! Your order has been recorded.', 'success');
+        }, 900);
+      }, 950);
+    });
   };
 
   const handleAddToCartClick = () => {
@@ -83,294 +116,299 @@ export default function ExtraFeatures({
   };
 
   return (
-    <div className="space-y-8 max-w-5xl mx-auto">
+    <motion.div
+      initial={{ opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
+      className="space-y-6 max-w-5xl mx-auto"
+    >
       {/* Grid Layout */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
         {/* EMI Calculator */}
-        <div className="bg-neutral-900/40 border border-neutral-800/60 p-6 rounded-3xl space-y-5 flex flex-col justify-between">
+        <div className="optical-glass rounded-[28px] p-6 sm:p-7 space-y-6 flex flex-col justify-between">
           <div className="space-y-5">
-            <div className="flex items-center justify-between border-b border-neutral-900 pb-3">
-              <div className="flex items-center gap-2">
-                <CreditCard className="w-5 h-5 text-[#ff073a]" />
-                <h3 className="text-white text-sm font-bold uppercase tracking-wider font-mono">
-                  EMI Interest Rate Calculator
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5">
+              <div className="flex items-center gap-2.5">
+                <CreditCard className="w-4 h-4 text-[#ff073a]" />
+                <h3 className="text-white text-sm font-display font-semibold">
+                  EMI Installment Calculator
                 </h3>
               </div>
-              <span className="text-[10px] bg-[#ff073a]/15 text-[#ff073a] px-2.5 py-0.5 rounded-full font-mono font-bold uppercase tracking-wider">
-                100% Workable
+              <span className="text-xs text-neutral-300 font-mono tabular-nums">
+                {effectiveRate === 0 ? '0% APR' : `${effectiveRate}% APR`}
               </span>
             </div>
 
-            {/* Mode Switcher */}
-            <div className="grid grid-cols-2 gap-2 bg-neutral-950 p-1 rounded-2xl border border-neutral-900">
-              <button
-                onClick={() => setCalcMode('hot')}
-                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
-                  calcMode === 'hot'
-                    ? 'bg-neutral-900 text-white border border-neutral-800 shadow-sm'
-                    : 'text-neutral-500 hover:text-neutral-300'
-                }`}
-              >
-                Hot Products & Combos
-              </button>
-              <button
-                onClick={() => setCalcMode('cart')}
-                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
-                  calcMode === 'cart'
-                    ? 'bg-neutral-900 text-white border border-neutral-800 shadow-sm'
-                    : 'text-neutral-500 hover:text-neutral-300'
-                }`}
-              >
-                My Current Cart
-              </button>
-            </div>
+            {/* Mode Switcher — Traveling Liquid Glass Lens */}
+            <GlassTabs<'hot' | 'cart'>
+              aria-label="EMI calculation source"
+              size="md"
+              className="w-full grid grid-cols-2"
+              highlightClassName="bg-[#ff073a]"
+              value={calcMode}
+              onValueChange={setCalcMode}
+              options={[
+                { value: 'hot', label: 'Hot Products' },
+                { value: 'cart', label: 'My Cart' },
+              ]}
+            />
 
             <div className="space-y-4">
               {calcMode === 'hot' ? (
-                <div className="space-y-2">
-                  <label className="text-[10px] text-neutral-400 font-bold uppercase block tracking-wider">
-                    Select a Hot Product
-                  </label>
-                  <select
-                    value={selectedProductId || (defaultProduct?.id || '')}
-                    onChange={(e) => setSelectedProductId(e.target.value)}
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-[#ff073a] transition-colors"
-                  >
-                    {/* Render Combos first */}
-                    <optgroup label="✨ Full Assembled Combos">
-                      {hotProducts.filter(p => p.category === 'Combos').map(p => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} — ₹{p.price.toLocaleString('en-IN')}
-                        </option>
-                      ))}
-                    </optgroup>
-                    {/* Render Printers */}
-                    <optgroup label="🖨️ High-Performance Printers">
-                      {hotProducts.filter(p => p.category === 'Printers').map(p => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} — ₹{p.price.toLocaleString('en-IN')}
-                        </option>
-                      ))}
-                    </optgroup>
-                    {/* Other products */}
-                    <optgroup label="🔥 Top Hardware Components">
-                      {products.filter(p => p.category !== 'Printers' && p.category !== 'Combos').slice(0, 10).map(p => (
-                        <option key={p.id} value={p.id}>
-                          {p.brand} {p.name} — ₹{p.price.toLocaleString('en-IN')}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                </div>
+                <GlassSelect
+                  label="Select a Hot Product"
+                  placeholder="Pick hardware"
+                  options={productSelectOptions}
+                  value={selectedProductId || (defaultProduct?.id || null)}
+                  onValueChange={(val) => val && setSelectedProductId(val)}
+                  className="w-full"
+                />
               ) : (
                 <p className="text-xs text-neutral-400 leading-relaxed">
-                  Configure monthly easy financing options for your currently assembled parts and custom built rig currently in your cart.
+                  Configure monthly financing options for the hardware and custom build currently in your cart.
                 </p>
               )}
 
-              <div className="space-y-1 bg-neutral-950/60 p-3.5 border border-neutral-900 rounded-2xl">
-                <div className="flex justify-between text-xs text-neutral-300 font-semibold mb-1">
-                  <span>Calculated Principle</span>
-                  <span className="font-mono font-bold text-white text-sm">
-                    ₹{emiPrinciple.toLocaleString('en-IN')} {calcMode === 'cart' && cartTotal === 0 && '(Example)'}
-                  </span>
-                </div>
-                <div className="w-full bg-neutral-900 h-1.5 rounded-full overflow-hidden">
-                  <div 
-                    className="bg-gradient-to-r from-red-600 to-[#ff073a] h-full"
-                    style={{ width: `${Math.min(100, (emiPrinciple / 300000) * 100)}%` }}
-                  />
+              <div className="space-y-2 py-4 border-y border-white/[0.08]">
+                <RangeSlider
+                  theme="dark"
+                  color="#ff073a"
+                  size="md"
+                  label="Tenure (Months)"
+                  min={3}
+                  max={24}
+                  step={3}
+                  value={emiMonths}
+                  onChange={(v) => setEmiMonths(v)}
+                  showValue
+                />
+                <div className="flex justify-between text-[11px] font-mono text-neutral-400 px-1 tabular-nums">
+                  <span>3m (0% APR)</span>
+                  <span>12m</span>
+                  <span>24m</span>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-1">
-                  <label className="text-[10px] text-neutral-500 font-bold uppercase block">Tenure (Months)</label>
-                  <select
-                    value={emiMonths}
-                    onChange={(e) => setEmiMonths(Number(e.target.value))}
-                    className="w-full bg-neutral-950 border border-neutral-900 rounded-xl p-2.5 text-xs text-white focus:outline-none"
-                  >
-                    <option value={3}>3 Months (No Cost EMI)</option>
-                    <option value={6}>6 Months</option>
-                    <option value={12}>12 Months</option>
-                    <option value={24}>24 Months</option>
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[10px] text-neutral-500 font-bold uppercase block">Interest Rate (APR)</label>
-                  <input
-                    type="text"
-                    disabled
-                    value={`${emiRate}% Fixed`}
-                    className="w-full bg-neutral-950/60 border border-neutral-900/60 text-neutral-400 rounded-xl p-2.5 text-xs focus:outline-none"
-                  />
-                </div>
+              <div className="flex items-center justify-between pt-1">
+                <Switch
+                  theme="dark"
+                  color="#ff073a"
+                  size="md"
+                  checked={applyDownPayment}
+                  onChange={setApplyDownPayment}
+                  label="20% Down Payment"
+                  description={applyDownPayment ? `Saves ₹${downPaymentAmount.toLocaleString('en-IN')} upfront` : 'Finance full principal amount'}
+                />
+                <span className="text-xs text-neutral-200 font-mono tabular-nums shrink-0 ml-2">
+                  ₹{emiPrincipal.toLocaleString('en-IN')}
+                </span>
               </div>
             </div>
           </div>
 
-          <div className="bg-neutral-950 border border-neutral-900 p-4 rounded-2xl flex justify-between items-center mt-4">
+          <div className="pt-5 border-t border-white/[0.09] flex justify-between items-end mt-2">
             <div>
-              <span className="text-[9px] text-neutral-500 font-mono block uppercase">Monthly Installment</span>
-              <span className="text-[#ff073a] text-lg sm:text-xl font-bold font-mono">
-                ₹{emiAmount.toLocaleString('en-IN')}/mo
+              <span className="text-xs text-neutral-400 block">Monthly Installment</span>
+              <span className="text-[#ff073a] text-2xl sm:text-3xl font-semibold font-mono inline-flex items-center tabular-nums">
+                ₹<GlassCounter value={emiAmount} follow locales="en-IN" /><span className="text-xs text-neutral-400 ml-1 font-normal">/mo</span>
               </span>
             </div>
-            <span className="text-[10px] text-neutral-400 bg-neutral-900 px-3 py-1.5 rounded-lg border border-neutral-800">
-              Total Interest: ₹{Math.round((emiAmount * emiMonths) - emiPrinciple).toLocaleString('en-IN')}
-            </span>
+            <div className="text-right">
+              <span className="text-xs text-neutral-400 block">Total Interest</span>
+              <span className="text-sm text-neutral-200 font-mono inline-flex items-center tabular-nums">
+                ₹<GlassCounter value={totalInterest} follow locales="en-IN" />
+              </span>
+            </div>
           </div>
         </div>
 
-        {/* Hot Product Preview or Promotion Vouchers */}
-        {calcMode === 'hot' && activeProduct ? (
-          <div className="bg-neutral-900/40 border border-neutral-800/60 p-6 rounded-3xl flex flex-col justify-between">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-neutral-900 pb-3">
-                <div className="flex items-center gap-2">
-                  <Award className="w-5 h-5 text-amber-500" />
-                  <h3 className="text-white text-sm font-bold uppercase tracking-wider font-mono">
-                    Hot Product Spotlight
+        {/* Hot Product Preview or Promotion Vouchers with AnimatePresence morph */}
+        <AnimatePresence mode="wait">
+          {calcMode === 'hot' && activeProduct ? (
+            <motion.div
+              key="finance-hot-mode"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+              className="optical-glass rounded-[28px] p-6 sm:p-7 flex flex-col justify-between"
+            >
+              <div className="space-y-5">
+                <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5">
+                  <div className="flex items-center gap-2.5">
+                    <Award className="w-4 h-4 text-[#ff073a]" />
+                    <h3 className="text-white text-sm font-display font-semibold">
+                      Featured Financing Item
+                    </h3>
+                  </div>
+                  <GlassBadge speed={0.38} tint={0.84} className="bg-[#ff073a] text-white text-[10px] font-semibold">
+                    HOT
+                  </GlassBadge>
+                </div>
+
+                <div className="flex gap-4 items-center">
+                  <div className="w-24 h-24 rounded-2xl bg-black/35 p-2.5 flex items-center justify-center shrink-0">
+                    <img
+                      src={getOptimizedImageUrl(activeProduct.image, 180, 80)}
+                      alt={activeProduct.name}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        if (target.src !== FALLBACK_TECH_IMAGE) {
+                          target.src = FALLBACK_TECH_IMAGE;
+                        }
+                      }}
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-neutral-400 text-xs">
+                      {activeProduct.brand}
+                    </div>
+                    <h4 className="text-white text-sm sm:text-base font-display font-semibold leading-snug line-clamp-2">
+                      {activeProduct.name}
+                    </h4>
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                      <span className="text-xs font-mono text-neutral-200 tabular-nums">{activeProduct.rating}</span>
+                      <span className="text-xs text-neutral-500">({activeProduct.reviewsCount})</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Product Specifications Preview — clean hairline list */}
+                <div className="space-y-2 pt-3 border-t border-white/[0.08]">
+                  <div className="text-xs text-neutral-400 font-medium flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-[#ff073a]" /> Key Specifications
+                  </div>
+                  <div className="divide-y divide-white/[0.06] max-h-[150px] overflow-y-auto pr-1 custom-scrollbar text-xs">
+                    {Object.entries(activeProduct.specifications).map(([key, val]) => (
+                      <div key={key} className="flex justify-between items-center py-2 gap-4">
+                        <span className="text-neutral-400 shrink-0">{key}</span>
+                        <span className="text-white font-mono text-right truncate max-w-[200px]" title={String(val)}>
+                          {String(val)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-5">
+                <GlassButton
+                  material="tinted"
+                  size="lg"
+                  icon={<ShoppingCart className="w-4 h-4" />}
+                  iconPosition="start"
+                  onClick={handleAddToCartClick}
+                  className="w-full bg-[#ff073a] text-white text-xs sm:text-sm font-semibold rounded-2xl"
+                >
+                  Add to Cart
+                </GlassButton>
+              </div>
+            </motion.div>
+          ) : (
+            <motion.div
+              key="finance-cart-mode"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+              className="optical-glass rounded-[28px] p-6 sm:p-7 space-y-5 flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center gap-2.5 border-b border-white/[0.08] pb-3.5">
+                  <Ticket className="w-4 h-4 text-[#ff073a]" />
+                  <h3 className="text-white text-sm font-display font-semibold">
+                    Active Promo Codes
                   </h3>
                 </div>
-                <span className="text-[10px] text-neutral-400 bg-neutral-950 px-2.5 py-1 rounded-full border border-neutral-900 font-mono">
-                  {activeProduct.category}
-                </span>
-              </div>
+                <p className="text-xs text-neutral-400 mt-3 leading-relaxed">
+                  Apply a voucher directly to your cart total before completing UPI checkout.
+                </p>
 
-              <div className="flex gap-4 items-start">
-                <img 
-                  src={activeProduct.image} 
-                  alt={activeProduct.name}
-                  referrerPolicy="no-referrer"
-                  className="w-20 h-20 object-cover rounded-xl border border-neutral-800 bg-neutral-950"
-                />
-                <div className="space-y-1">
-                  <div className="text-neutral-500 text-[10px] font-mono font-bold tracking-wider uppercase">
-                    {activeProduct.brand}
-                  </div>
-                  <h4 className="text-white text-xs sm:text-sm font-bold leading-tight font-sans">
-                    {activeProduct.name}
-                  </h4>
-                  <div className="flex items-center gap-1.5 pt-1">
-                    <div className="flex items-center gap-0.5 text-amber-400">
-                      <Star className="w-3 h-3 fill-amber-400" />
-                      <span className="text-[11px] font-bold font-mono text-neutral-200">{activeProduct.rating}</span>
-                    </div>
-                    <span className="text-[10px] text-neutral-500">({activeProduct.reviewsCount} reviews)</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Product Specifications Preview */}
-              <div className="bg-neutral-950 border border-neutral-900/60 rounded-2xl p-3.5 space-y-2 text-xs">
-                <div className="text-[10px] text-neutral-500 font-bold uppercase tracking-wider font-mono border-b border-neutral-900 pb-1.5 flex items-center gap-1">
-                  <Layers className="w-3.5 h-3.5 text-[#ff073a]" /> Specifications Checklist
-                </div>
-                <div className="grid grid-cols-1 gap-1.5 max-h-[110px] overflow-y-auto pr-1 custom-scrollbar text-[11px] text-neutral-300">
-                  {Object.entries(activeProduct.specifications).map(([key, val]) => (
-                    <div key={key} className="flex justify-between items-center py-0.5 border-b border-neutral-900/40 last:border-0">
-                      <span className="text-neutral-500 font-medium">{key}</span>
-                      <span className="text-white font-mono font-medium truncate max-w-[200px]" title={String(val)}>
-                        {String(val)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-4 flex gap-3">
-              <button
-                onClick={handleAddToCartClick}
-                className="flex-1 bg-[#ff073a] hover:bg-[#cc002e] text-white text-xs font-bold py-3 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-lg shadow-[#ff073a]/10"
-              >
-                <ShoppingCart className="w-4 h-4" /> Add Hot Product to Cart
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="bg-neutral-900/40 border border-neutral-800/60 p-6 rounded-3xl space-y-4 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-2 border-b border-neutral-900 pb-3">
-                <Ticket className="w-5 h-5 text-[#ff073a]" />
-                <h3 className="text-white text-sm font-bold uppercase tracking-wider font-mono">
-                  Apply Active Promotional Coupons
-                </h3>
-              </div>
-              <p className="text-xs text-neutral-400 mt-2">
-                Select one of our active digital coupon codes to secure an instant price reduction at final checkout.
-              </p>
-
-              <div className="space-y-3.5 max-h-[170px] overflow-y-auto pr-1.5 custom-scrollbar mt-3">
-                {activeCoupons.length > 0 ? (
-                  activeCoupons.map((c) => (
-                    <div key={c.code} className="bg-neutral-950 border border-neutral-900 p-3.5 rounded-2xl flex items-center justify-between">
-                      <div>
-                        <span className="text-white font-mono font-bold text-xs bg-neutral-900 px-3 py-1 border border-neutral-800 rounded-lg">
-                          {c.code}
-                        </span>
-                        <span className="text-[11px] text-emerald-500 font-mono font-bold ml-3">{c.discount}% Discount</span>
+                <div className="divide-y divide-white/[0.08] mt-3 max-h-[220px] overflow-y-auto pr-1 custom-scrollbar">
+                  {activeCoupons.length > 0 ? (
+                    activeCoupons.map((c) => (
+                      <div key={c.code} className="py-3.5 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <span className="text-white font-mono font-semibold text-sm tracking-wide">
+                            {c.code}
+                          </span>
+                          <span className="text-xs text-emerald-400 font-mono tabular-nums">
+                            {c.discount}% off
+                          </span>
+                        </div>
+                        <GlassButton
+                          material="clear"
+                          size="sm"
+                          tint={0.24}
+                          onClick={() => handleApplyCouponCode(c.discount, c.code)}
+                          className="text-xs font-semibold text-white"
+                        >
+                          Apply
+                        </GlassButton>
                       </div>
-                      <button
-                        onClick={() => handleApplyCouponCode(c.discount)}
-                        className="bg-[#ff073a]/10 hover:bg-[#ff073a] text-[#ff073a] hover:text-white border border-[#ff073a]/30 text-[10px] font-bold px-3 py-1.5 rounded-xl cursor-pointer transition-all"
-                      >
-                        Apply
-                      </button>
+                    ))
+                  ) : (
+                    <div className="text-center py-8 text-neutral-500 text-xs">
+                      No active voucher codes available.
                     </div>
-                  ))
-                ) : (
-                  <div className="text-center py-8 text-neutral-500 text-xs">
-                    No active voucher codes. Apply an official promo code or request assistance from our chat companion.
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {/* Instant UPI Payment Scanner */}
-        <div className="md:col-span-2 bg-gradient-to-r from-neutral-950 to-neutral-900 border border-neutral-900 p-6 rounded-3xl flex flex-col sm:flex-row justify-between items-center gap-6">
-          <div className="space-y-1.5 text-center sm:text-left">
-            <h3 className="text-white font-bold text-sm sm:text-base font-playfair italic flex items-center justify-center sm:justify-start gap-1.5">
+        {/* Instant UPI Payment Bar */}
+        <div className="md:col-span-2 optical-glass-strong rounded-[28px] p-6 sm:p-8 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-6">
+          <div className="space-y-1.5">
+            <h3 className="text-white font-display font-semibold text-lg sm:text-xl flex items-center gap-2">
               <QrCode className="w-5 h-5 text-[#ff073a]" />
-              Secure Digital UPI Payment Platform
+              Instant UPI Checkout
             </h3>
-            <p className="text-neutral-400 text-xs max-w-md">
-              Initiate instant checking accounts payments using secure QR code portals. Zero service fees, instant confirmation.
+            <p className="text-neutral-400 text-xs sm:text-sm max-w-md leading-relaxed">
+              Review your QR summary and slide to confirm payment with zero service fees.
             </p>
           </div>
 
-          <button
+          <GlassButton
+            material="tinted"
+            size="lg"
+            icon={<QrCode className="w-4 h-4" />}
+            iconPosition="start"
             onClick={() => setShowPaymentQr(true)}
             disabled={cartTotal <= 0}
-            className="w-full sm:w-auto bg-[#ff073a] hover:bg-[#cc002e] disabled:opacity-40 disabled:hover:bg-[#ff073a] text-white text-xs sm:text-sm font-bold px-6 py-3 rounded-full cursor-pointer transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-[#ff073a]/15 whitespace-nowrap"
+            className="w-full sm:w-auto bg-[#ff073a] text-white text-xs sm:text-sm font-semibold whitespace-nowrap tabular-nums"
           >
-            <QrCode className="w-4 h-4" /> Scan & Pay (₹{cartTotal.toLocaleString('en-IN')})
-          </button>
+            Pay with UPI (₹{cartTotal.toLocaleString('en-IN')})
+          </GlassButton>
         </div>
       </div>
 
       {/* UPI QR Modal */}
       <AnimatePresence>
         {showPaymentQr && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[250] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/80 backdrop-blur-md z-[250] flex items-center justify-center p-4"
+            onClick={() => !scanned && setShowPaymentQr(false)}
+          >
             <motion.div
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-neutral-950 border border-neutral-800 p-6 rounded-3xl max-w-sm w-full text-center space-y-4"
+              onClick={(e) => e.stopPropagation()}
+              className="optical-glass-strong p-6 rounded-[28px] max-w-sm w-full text-center space-y-5"
             >
-              <div className="flex justify-between items-center border-b border-neutral-900 pb-3">
-                <span className="text-xs text-neutral-400 font-bold font-mono">SECURE UPI INTERFACE</span>
-                <button onClick={() => setShowPaymentQr(false)} className="text-neutral-500 hover:text-white cursor-pointer">
+              <div className="flex justify-between items-center border-b border-white/[0.08] pb-3">
+                <span className="text-xs text-neutral-200 font-semibold font-mono">UPI Checkout</span>
+                <button onClick={() => !scanned && setShowPaymentQr(false)} className="text-neutral-400 hover:text-white cursor-pointer text-xs">
                   Close
                 </button>
               </div>
 
-              <div className="bg-white p-4 rounded-2xl w-48 h-48 mx-auto flex items-center justify-center border border-neutral-200 shadow-xl relative group">
+              <div className="bg-white p-4 rounded-2xl w-48 h-48 mx-auto flex items-center justify-center border border-white/20 shadow-xl relative group">
                 {/* Visual mock QR code */}
                 <div className="grid grid-cols-5 gap-1.5 w-full h-full p-2">
                   {Array.from({ length: 25 }).map((_, i) => (
@@ -383,29 +421,34 @@ export default function ExtraFeatures({
                   ))}
                 </div>
                 {scanned && (
-                  <div className="absolute inset-0 bg-white/90 backdrop-blur-xs flex flex-col items-center justify-center gap-2">
+                  <div className="absolute inset-0 bg-white/90 backdrop-blur-xs flex flex-col items-center justify-center gap-2 rounded-2xl">
                     <Check className="w-10 h-10 text-emerald-600 animate-bounce" />
-                    <span className="text-[10px] text-emerald-600 font-bold uppercase tracking-widest font-mono">SCANNED AND VERIFIED</span>
+                    <span className="text-[10px] text-emerald-600 font-bold uppercase tracking-widest font-mono">VERIFIED</span>
                   </div>
                 )}
               </div>
 
               <div>
-                <p className="text-white text-sm font-bold font-mono">Total Due: ₹{cartTotal.toLocaleString('en-IN')}</p>
-                <p className="text-neutral-500 text-[10px] mt-1">Scan the simulated UPI code with Google Pay, PhonePe, or Paytm to initiate order registration.</p>
+                <p className="text-white text-sm font-bold font-mono tabular-nums">Total Due: ₹{cartTotal.toLocaleString('en-IN')}</p>
+                <p className="text-neutral-400 text-[11px] mt-1">Slide the glass thumb below to confirm your simulated UPI order.</p>
               </div>
 
-              <button
-                onClick={handleSimulatePayment}
-                disabled={scanned}
-                className="w-full bg-[#ff073a] hover:bg-[#cc002e] disabled:opacity-50 text-white font-bold py-3 rounded-full text-xs transition-all cursor-pointer"
+              <GlassSlideToConfirm
+                size="md"
+                fillClassName="bg-[#ff073a] text-white"
+                pendingLabel="Verifying"
+                successLabel="Order confirmed"
+                shimmer
+                mirror
+                disabled={scanned || cartTotal <= 0}
+                onConfirm={handleSimulatePayment}
               >
-                Simulate Successful Scan
-              </button>
+                Slide to confirm payment
+              </GlassSlideToConfirm>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
-    </div>
+    </motion.div>
   );
 }

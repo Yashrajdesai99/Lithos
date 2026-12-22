@@ -1,10 +1,11 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Send, Bot, User, Sparkles, X, ChevronDown, MessageSquare, 
   Globe, Volume2, VolumeX, Copy, Check, Mic, MicOff, 
   Trash2, Maximize2, Minimize2, ExternalLink, RefreshCw, Cpu
 } from 'lucide-react';
+import { GlassButton } from './liquid-glass';
 
 function LithosLogo({ className = "w-5 h-5", fill = "#ff073a" }: { className?: string, fill?: string }) {
   return (
@@ -25,23 +26,27 @@ interface Message {
 interface AIChatBotProps {
   currentView?: string;
   storeTab?: string;
+  hidden?: boolean;
   onShowNotification?: (msg: string, type?: 'info' | 'success' | 'warning') => void;
 }
 
-export default function AIChatBot({ currentView = 'store', storeTab = 'catalog', onShowNotification }: AIChatBotProps) {
+export default function AIChatBot({ currentView = 'store', storeTab = 'catalog', hidden = false, onShowNotification }: AIChatBotProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [messages, setMessages] = useState<Message[]>(() => {
-    // Attempt local storage persistence for conversation continuity
     try {
       const saved = localStorage.getItem('lithos_chat_history');
       if (saved) {
         const parsed = JSON.parse(saved);
-        return parsed.map((m: any) => ({
-          ...m,
-          timestamp: new Date(m.timestamp)
-        }));
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed
+            .filter((m: any) => m && typeof m.text === 'string' && (m.sender === 'user' || m.sender === 'bot'))
+            .map((m: any) => ({
+              ...m,
+              timestamp: m.timestamp && !isNaN(new Date(m.timestamp).getTime()) ? new Date(m.timestamp) : new Date()
+            }));
+        }
       }
     } catch (e) {
       console.warn('Failed to restore chat history', e);
@@ -57,6 +62,7 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
   });
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   // Sound/Speech states
@@ -64,12 +70,14 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
 
   // Copy indicator states
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Model & High-Fidelity Voice Configs
-  const [selectedModel, setSelectedModel] = useState<'gemini-3.5-flash' | 'gemini-3.1-pro-preview' | 'offline'>('gemini-3.5-flash');
+  const [selectedModel, setSelectedModel] = useState<'gemini-helium' | 'gemini-3.5-flash-lite' | 'offline'>('gemini-helium');
   const [voiceMode, setVoiceMode] = useState<'default' | 'hd'>('default');
   const [hdVoiceChar, setHdVoiceChar] = useState<'Kore' | 'Zephyr' | 'Fenrir' | 'Puck' | 'Charon'>('Kore');
   const [isGeneratingSpeech, setIsGeneratingSpeech] = useState(false);
@@ -87,39 +95,12 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
     }
   }, [messages]);
 
-  const [showAdPopup, setShowAdPopup] = useState(false);
-  const [adProgress, setAdProgress] = useState(100);
-
-  // Trigger 3-second AI ad popup with visual progress bar when chat is expanded
+  // Auto-reset inline clear confirmation after 4s
   useEffect(() => {
-    if (isOpen && !isMinimized) {
-      setShowAdPopup(true);
-      setAdProgress(100);
-
-      const startTime = Date.now();
-      const duration = 3000; // 3 seconds
-
-      const interval = setInterval(() => {
-        const elapsed = Date.now() - startTime;
-        const remaining = Math.max(0, 100 - (elapsed / duration) * 100);
-        setAdProgress(remaining);
-        if (elapsed >= duration) {
-          clearInterval(interval);
-        }
-      }, 30);
-
-      const timeout = setTimeout(() => {
-        setShowAdPopup(false);
-      }, duration);
-
-      return () => {
-        clearInterval(interval);
-        clearTimeout(timeout);
-      };
-    } else {
-      setShowAdPopup(false);
-    }
-  }, [isOpen, isMinimized]);
+    if (!confirmClear) return;
+    const t = setTimeout(() => setConfirmClear(false), 4000);
+    return () => clearTimeout(t);
+  }, [confirmClear]);
 
   // Speech Recognition setup
   useEffect(() => {
@@ -152,10 +133,29 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
     }
   }, []);
 
-  // Cleanup speech synthesis on unmount
+  // Cleanup speech, audio elements, and recognition on unmount
   useEffect(() => {
     return () => {
-      window.speechSynthesis.cancel();
+      window.speechSynthesis?.cancel();
+      if (recognitionRef.current) {
+        try { recognitionRef.current.stop(); } catch {}
+      }
+      if (audioSourceRef.current) {
+        try { audioSourceRef.current.stop(); } catch {}
+        audioSourceRef.current = null;
+      }
+      if (audioElementRef.current) {
+        audioElementRef.current.pause();
+        audioElementRef.current = null;
+      }
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
+      }
+      if (audioContextRef.current) {
+        audioContextRef.current.close().catch(() => {});
+        audioContextRef.current = null;
+      }
     };
   }, []);
 
@@ -188,7 +188,8 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
 
   // Contextual presets
   const getContextualPresets = () => {
-    if (currentView === 'geology') {
+    const activeContext = currentView === 'store' ? storeTab : currentView;
+    if (activeContext === 'geology') {
       return [
         'How is semiconductor-grade silicon purified?',
         'What is extreme ultraviolet (EUV) lithography?',
@@ -196,7 +197,7 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
         'Explain structural crystallography of silicon crystals'
       ];
     }
-    if (currentView === 'builder') {
+    if (activeContext === 'builder') {
       return [
         'Recommend a high-end AI development workstation configuration',
         'Compare Ryzen 7 7800X3D and i9-14900K for compiling',
@@ -204,7 +205,7 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
         'Is DDR5 RAM worth upgrading from high-end DDR4?'
       ];
     }
-    if (currentView === 'emi' || currentView === 'finance') {
+    if (activeContext === 'emi' || activeContext === 'finance' || activeContext === 'extras') {
       return [
         'What are the payment tenures available?',
         'Are there any zero-downpayment options?',
@@ -223,79 +224,109 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
 
   const toggleListening = () => {
     if (!recognitionRef.current) {
-      if (onShowNotification) {
-        onShowNotification('Voice recognition is not fully supported in this browser. Please try Google Chrome or Safari.', 'warning');
-      } else {
-        alert('Voice recognition is not fully supported in this browser. Please try Google Chrome or Safari.');
-      }
+      onShowNotification?.('Voice recognition is not supported in this browser. Please try Chrome or Safari.', 'warning');
       return;
     }
 
     if (isListening) {
       recognitionRef.current.stop();
     } else {
-      recognitionRef.current.start();
+      try {
+        recognitionRef.current.start();
+      } catch (e) {
+        console.warn('Could not start speech recognition', e);
+      }
     }
   };
 
   const stopActiveSpeech = () => {
-    window.speechSynthesis.cancel();
+    window.speechSynthesis?.cancel();
     if (audioSourceRef.current) {
       try {
         audioSourceRef.current.stop();
-      } catch (e) {}
+      } catch {}
       audioSourceRef.current = null;
+    }
+    if (audioElementRef.current) {
+      audioElementRef.current.pause();
+      audioElementRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
     }
     setSpeakingId(null);
   };
 
-  const playRawPcm = async (base64String: string, msgId: string) => {
+  const playAudioResponse = async (base64String: string, mimeType: string | undefined, msgId: string) => {
     try {
       stopActiveSpeech();
-      
+
       const binaryString = window.atob(base64String);
       const len = binaryString.length;
       const bytes = new Uint8Array(len);
       for (let i = 0; i < len; i++) {
         bytes[i] = binaryString.charCodeAt(i);
       }
-      
+
+      const normalizedMime = (mimeType || 'audio/wav').toLowerCase();
+
+      // Play WAV/MP3/OGG directly via HTMLAudioElement
+      if (!normalizedMime.includes('l16') && !normalizedMime.includes('pcm')) {
+        const blob = new Blob([bytes], { type: normalizedMime });
+        const url = URL.createObjectURL(blob);
+        audioUrlRef.current = url;
+        const audio = new Audio(url);
+        audioElementRef.current = audio;
+        audio.onended = () => {
+          setSpeakingId((prev) => (prev === msgId ? null : prev));
+          if (audioUrlRef.current === url) {
+            URL.revokeObjectURL(url);
+            audioUrlRef.current = null;
+          }
+        };
+        audio.onerror = () => {
+          setSpeakingId((prev) => (prev === msgId ? null : prev));
+        };
+        setSpeakingId(msgId);
+        await audio.play();
+        return;
+      }
+
+      // Fallback for headerless PCM16 at 24kHz
       const int16Array = new Int16Array(bytes.buffer);
       const float32Array = new Float32Array(int16Array.length);
       for (let i = 0; i < int16Array.length; i++) {
         float32Array[i] = int16Array[i] / 32768.0;
       }
-      
+
       const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
       if (!audioContextRef.current) {
         audioContextRef.current = new AudioContextClass({ sampleRate: 24000 });
       }
-      
+
       const audioCtx = audioContextRef.current;
-      // Resume context if suspended (browser security policy)
       if (audioCtx.state === 'suspended') {
         await audioCtx.resume();
       }
-      
+
       const buffer = audioCtx.createBuffer(1, float32Array.length, 24000);
       buffer.getChannelData(0).set(float32Array);
-      
+
       const source = audioCtx.createBufferSource();
       source.buffer = buffer;
       source.connect(audioCtx.destination);
-      
       source.onended = () => {
         setSpeakingId((prev) => (prev === msgId ? null : prev));
       };
-      
+
       audioSourceRef.current = source;
       setSpeakingId(msgId);
       source.start(0);
     } catch (err) {
-      console.error('Error playing raw PCM speech:', err);
-      if (onShowNotification) {
-        onShowNotification('Failed to play high-definition audio. Falling back.', 'warning');
-      }
+      console.error('Error playing HD speech:', err);
+      onShowNotification?.('Failed to play high-definition audio. Falling back to browser voice.', 'warning');
+      throw err;
     }
   };
 
@@ -307,11 +338,14 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
 
     stopActiveSpeech();
 
-    // Clean text of markdown, formatting, code blocks, or links
     const cleanText = text
-      .replace(/[\*\`\#\-\•]/g, ' ')
-      .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1') // remove markdown links, keep text
-      .substring(0, 400); // chunk nicely
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/[\*\`\#\-\•\|]/g, ' ')
+      .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .substring(0, 400);
 
     if (voiceMode === 'hd') {
       setIsGeneratingSpeech(true);
@@ -324,7 +358,7 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
         if (!res.ok) throw new Error('TTS server returned error');
         const data = await res.json();
         if (data.audio) {
-          await playRawPcm(data.audio, msgId);
+          await playAudioResponse(data.audio, data.mimeType, msgId);
         } else {
           throw new Error('No audio in response');
         }
@@ -340,6 +374,7 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
   };
 
   const runStandardSynthesis = (msgId: string, text: string) => {
+    if (!window.speechSynthesis) return;
     const utterance = new SpeechSynthesisUtterance(text);
     utteranceRef.current = utterance;
     setSpeakingId(msgId);
@@ -355,22 +390,26 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
   };
 
   const handleCopyText = (msgId: string, text: string) => {
-    navigator.clipboard.writeText(text);
+    navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedId(msgId);
     setTimeout(() => setCopiedId(null), 2000);
   };
 
   const handleClearHistory = () => {
-    if (window.confirm('Are you sure you want to clear your conversation history?')) {
-      stopActiveSpeech();
-      const welcomeMsg: Message = {
-        id: 'welcome',
-        text: 'History cleared. Ask me any hardware, specifications, or compatibility queries!',
-        sender: 'bot',
-        timestamp: new Date()
-      };
-      setMessages([welcomeMsg]);
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
     }
+    setConfirmClear(false);
+    stopActiveSpeech();
+    const welcomeMsg: Message = {
+      id: 'welcome',
+      text: 'History cleared. Ask me any hardware, specifications, or compatibility queries!',
+      sender: 'bot',
+      timestamp: new Date()
+    };
+    setMessages([welcomeMsg]);
+    onShowNotification?.('Conversation history cleared.', 'info');
   };
 
   const handleSendMessage = async (textToSend: string) => {
@@ -478,57 +517,64 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
     }
   };
 
-  // Advanced inline parser to translate simple Markdown tags directly into JSX
-  const parseInlineFormatting = (text: string) => {
-    const parts = [];
-    let currentText = text;
+  // Advanced inline parser to translate Markdown tags directly into JSX safely
+  const parseInlineFormatting = (rawText: string) => {
+    const parts: ReactNode[] = [];
+    let currentText = rawText.replace(/<\/?del>/gi, '~~').replace(/<\/?[^>]+>/g, '');
     let keyIdx = 0;
 
-    while (currentText) {
-      const boldIndex = currentText.indexOf('**');
-      const codeIndex = currentText.indexOf('`');
+    const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|~~[^~]+~~)/;
 
-      if (boldIndex === -1 && codeIndex === -1) {
+    while (currentText) {
+      const match = tokenRegex.exec(currentText);
+      if (!match) {
         parts.push(<span key={keyIdx++}>{currentText}</span>);
         break;
       }
 
-      // Bold is closest
-      if (boldIndex !== -1 && (codeIndex === -1 || boldIndex < codeIndex)) {
-        if (boldIndex > 0) {
-          parts.push(<span key={keyIdx++}>{currentText.slice(0, boldIndex)}</span>);
-        }
-        const endBoldIndex = currentText.indexOf('**', boldIndex + 2);
-        if (endBoldIndex !== -1) {
+      if (match.index > 0) {
+        parts.push(<span key={keyIdx++}>{currentText.slice(0, match.index)}</span>);
+      }
+
+      const token = match[0];
+      if (token.startsWith('**') && token.endsWith('**')) {
+        parts.push(
+          <strong key={keyIdx++} className="font-bold text-[#ff073a] bg-neutral-900 px-1 py-0.5 rounded border border-neutral-800/30">
+            {token.slice(2, -2)}
+          </strong>
+        );
+      } else if (token.startsWith('`') && token.endsWith('`')) {
+        parts.push(
+          <code key={keyIdx++} className="font-mono text-[11px] bg-neutral-950 text-[#ff073a] px-1.5 py-0.5 rounded border border-neutral-800">
+            {token.slice(1, -1)}
+          </code>
+        );
+      } else if (token.startsWith('~~') && token.endsWith('~~')) {
+        parts.push(
+          <span key={keyIdx++} className="line-through text-neutral-500">
+            {token.slice(2, -2)}
+          </span>
+        );
+      } else if (token.startsWith('[')) {
+        const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(token);
+        if (linkMatch) {
           parts.push(
-            <strong key={keyIdx++} className="font-bold text-[#ff073a] bg-neutral-900 px-1 py-0.5 rounded border border-neutral-800/30">
-              {currentText.slice(boldIndex + 2, endBoldIndex)}
-            </strong>
+            <a
+              key={keyIdx++}
+              href={linkMatch[2]}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#ff073a] underline hover:text-white transition-colors"
+            >
+              {linkMatch[1]}
+            </a>
           );
-          currentText = currentText.slice(endBoldIndex + 2);
         } else {
-          parts.push(<span key={keyIdx++}>{currentText.slice(boldIndex)}</span>);
-          break;
-        }
-      } 
-      // Inline Code is closest
-      else {
-        if (codeIndex > 0) {
-          parts.push(<span key={keyIdx++}>{currentText.slice(0, codeIndex)}</span>);
-        }
-        const endCodeIndex = currentText.indexOf('`', codeIndex + 1);
-        if (endCodeIndex !== -1) {
-          parts.push(
-            <code key={keyIdx++} className="font-mono text-[11px] bg-neutral-950 text-[#ff073a] px-1.5 py-0.5 rounded border border-neutral-800">
-              {currentText.slice(codeIndex + 1, endCodeIndex)}
-            </code>
-          );
-          currentText = currentText.slice(endCodeIndex + 1);
-        } else {
-          parts.push(<span key={keyIdx++}>{currentText.slice(codeIndex)}</span>);
-          break;
+          parts.push(<span key={keyIdx++}>{token}</span>);
         }
       }
+
+      currentText = currentText.slice(match.index + token.length);
     }
 
     return parts;
@@ -536,50 +582,136 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
 
   const renderMessageContent = (text: string) => {
     const lines = text.split('\n');
+    const elements: ReactNode[] = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      // Fenced code blocks
+      if (trimmed.startsWith('```')) {
+        const codeLines: string[] = [];
+        const lang = trimmed.slice(3).trim();
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        i++;
+        elements.push(
+          <pre
+            key={`code-${i}`}
+            className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 overflow-x-auto text-[11px] font-mono text-neutral-200 my-2"
+          >
+            {lang && <span className="block text-[9px] uppercase text-neutral-500 mb-1">{lang}</span>}
+            <code>{codeLines.join('\n')}</code>
+          </pre>
+        );
+        continue;
+      }
+
+      // Markdown tables
+      if (trimmed.startsWith('|') && trimmed.endsWith('|') && i + 1 < lines.length && lines[i + 1].includes('---')) {
+        const headers = trimmed.slice(1, -1).split('|').map((c) => c.trim());
+        const rows: string[][] = [];
+        i += 2;
+        while (i < lines.length && lines[i].trim().startsWith('|') && lines[i].trim().endsWith('|')) {
+          rows.push(lines[i].trim().slice(1, -1).split('|').map((c) => c.trim()));
+          i++;
+        }
+        elements.push(
+          <div key={`tbl-${i}`} className="overflow-x-auto my-2 rounded-lg border border-neutral-800">
+            <table className="w-full text-[11px] border-collapse">
+              <thead className="bg-neutral-950 text-[#ff073a] font-mono">
+                <tr>
+                  {headers.map((h, hi) => (
+                    <th key={hi} className="text-left px-2.5 py-1.5 border-b border-neutral-800 font-bold">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row, ri) => (
+                  <tr key={ri} className="border-b border-neutral-800/50 last:border-0">
+                    {row.map((cell, ci) => (
+                      <td key={ci} className="px-2.5 py-1.5 text-neutral-300">
+                        {parseInlineFormatting(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+        continue;
+      }
+
+      // Headings (####, ###, ##, #)
+      if (/^#{1,6}\s/.test(trimmed)) {
+        const level = trimmed.match(/^#+/)?.[0].length || 3;
+        const headingText = trimmed.replace(/^#{1,6}\s*/, '');
+        if (level <= 2) {
+          elements.push(
+            <h3 key={`h-${i}`} className="font-extrabold text-sm tracking-tight mt-4 mb-1 border-b border-neutral-800/60 pb-1 text-[#ff073a]">
+              {parseInlineFormatting(headingText)}
+            </h3>
+          );
+        } else {
+          elements.push(
+            <h4 key={`h-${i}`} className="font-bold text-xs tracking-wide uppercase font-mono mt-3 mb-1 text-[#ff073a]">
+              {parseInlineFormatting(headingText)}
+            </h4>
+          );
+        }
+        i++;
+        continue;
+      }
+
+      // Blockquotes
+      if (trimmed.startsWith('>')) {
+        elements.push(
+          <blockquote key={`bq-${i}`} className="border-l-2 border-[#ff073a] pl-3 py-0.5 my-1 text-neutral-300 italic">
+            {parseInlineFormatting(trimmed.replace(/^>\s*/, ''))}
+          </blockquote>
+        );
+        i++;
+        continue;
+      }
+
+      // Bullet points
+      if (/^[\*\-]\s+/.test(trimmed)) {
+        const content = trimmed.replace(/^[\*\-]\s+/, '');
+        elements.push(
+          <div key={`li-${i}`} className="flex gap-2 items-start pl-2 my-1">
+            <span className="text-[#ff073a] font-black mt-1.5 text-[8px]">•</span>
+            <span className="flex-1 text-neutral-300">{parseInlineFormatting(content)}</span>
+          </div>
+        );
+        i++;
+        continue;
+      }
+
+      // Empty line
+      if (!trimmed) {
+        elements.push(<div key={`sp-${i}`} className="h-1" />);
+        i++;
+        continue;
+      }
+
+      elements.push(
+        <p key={`p-${i}`}>
+          {parseInlineFormatting(line)}
+        </p>
+      );
+      i++;
+    }
+
     return (
       <div className="space-y-2 text-xs sm:text-sm leading-relaxed text-neutral-200 overflow-x-hidden break-words whitespace-pre-wrap">
-        {lines.map((line, i) => {
-          const trimmed = line.trim();
-
-          // Heading 3
-          if (trimmed.startsWith('###')) {
-            return (
-              <h4 key={i} className="text-white font-bold text-xs tracking-wide uppercase font-mono mt-3 mb-1 text-[#ff073a]">
-                {trimmed.replace(/^###\s*/, '')}
-              </h4>
-            );
-          }
-          // Heading 2
-          if (trimmed.startsWith('##')) {
-            return (
-              <h3 key={i} className="text-white font-extrabold text-sm tracking-tight mt-4 mb-1 border-b border-neutral-800/60 pb-1 text-[#ff073a]">
-                {trimmed.replace(/^##\s*/, '')}
-              </h3>
-            );
-          }
-
-          // Bullet points
-          if (trimmed.startsWith('*') || trimmed.startsWith('-')) {
-            const content = trimmed.replace(/^[\*\-]\s*/, '');
-            return (
-              <div key={i} className="flex gap-2 items-start pl-2 my-1">
-                <span className="text-[#ff073a] font-black mt-1.5 text-[8px]">•</span>
-                <span className="flex-1 text-neutral-300">{parseInlineFormatting(content)}</span>
-              </div>
-            );
-          }
-
-          // Empty Space / linebreaks
-          if (!trimmed) {
-            return <div key={i} className="h-1" />;
-          }
-
-          return (
-            <p key={i}>
-              {parseInlineFormatting(line)}
-            </p>
-          );
-        })}
+        {elements}
       </div>
     );
   };
@@ -594,63 +726,65 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => setIsMinimized(true)}
-            className="fixed inset-0 bg-black/40 backdrop-blur-xs z-[90] cursor-pointer"
+            className="fixed inset-0 bg-black/45 backdrop-blur-xs z-[65] cursor-pointer"
           />
         )}
       </AnimatePresence>
 
-      {/* Floating Chat Trigger Button - hidden when assistant is open */}
+      {/* Floating Chat Trigger Button - yields when drawers/modals are open */}
       <AnimatePresence>
-        {!isOpen && (
-          <div className="fixed bottom-6 right-6 z-[100]">
-            <motion.button
-              id="btn-chat-trigger"
-              initial={{ scale: 0, opacity: 0 }}
+        {!isOpen && !hidden && (
+          <div className="fixed bottom-5 right-5 sm:bottom-6 sm:right-6 z-50 group">
+            <motion.div
+              initial={{ scale: 0.7, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0, opacity: 0 }}
-              onClick={() => {
-                setIsOpen(true);
-                setIsMinimized(false);
-              }}
-              className="bg-[#ff073a] hover:bg-[#cc002e] text-white p-4 rounded-full shadow-2xl shadow-[#ff073a]/30 flex items-center justify-center cursor-pointer transition-transform hover:scale-105 active:scale-95 relative group"
-              whileHover={{ y: -3 }}
+              exit={{ scale: 0.7, opacity: 0 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              whileHover={{ y: -2 }}
+              className="relative flex items-center justify-center"
             >
-              <LithosLogo className="w-6 h-6 animate-pulse" fill="#ffffff" />
-              <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-500 border-2 border-neutral-950"></span>
-              </span>
+              <GlassButton
+                id="btn-chat-trigger"
+                material="tinted"
+                size="xl"
+                aria-label="Ask Lithos Core"
+                onClick={() => {
+                  setIsOpen(true);
+                  setIsMinimized(false);
+                }}
+                className="bg-[#ff073a] text-white w-13 h-13 sm:w-14 sm:h-14 !p-0 rounded-full shadow-2xl"
+              >
+                <LithosLogo className="w-6 h-6" fill="#ffffff" />
+              </GlassButton>
 
-              {/* Quick Tooltip */}
-              <span className="absolute right-14 bg-neutral-950 border border-neutral-800 text-neutral-300 px-2.5 py-1 rounded-lg text-[10px] uppercase font-mono tracking-wider whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none">
-                Ask Lithos Core
+              <span className="hidden sm:block absolute right-16 bg-[#0d0d12]/95 border border-white/[0.1] text-neutral-100 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150 pointer-events-none">
+                Ask Lithos
               </span>
-            </motion.button>
+            </motion.div>
           </div>
         )}
       </AnimatePresence>
 
-      {/* Chat Window Panel */}
+      {/* Chat Window Panel (z-70) */}
       <AnimatePresence>
         {isOpen && (
           <motion.div
             id="chat-window-panel"
             layout
-            initial={{ opacity: 0, y: 40, scale: 0.95 }}
+            initial={{ opacity: 0, y: 28, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 40, scale: 0.95 }}
+            exit={{ opacity: 0, y: 24, scale: 0.96 }}
             transition={{
-              type: "spring",
-              stiffness: 280,
-              damping: 28,
-              layout: { duration: 0.35, ease: "easeOut" }
+              duration: 0.24,
+              ease: [0.16, 1, 0.3, 1],
+              layout: { duration: 0.28, ease: [0.16, 1, 0.3, 1] },
             }}
-            className={`fixed bg-neutral-950/95 border border-neutral-800 shadow-[0_0_50px_rgba(255,7,58,0.06)] flex flex-col overflow-hidden z-[100] backdrop-blur-xl transition-all duration-300 ease-in-out ${
+            className={`fixed bg-[#0c0c11]/95 border border-white/[0.1] backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden z-70 ${
               isMinimized
-                ? 'bottom-6 right-6 w-72 h-14 rounded-full cursor-pointer hover:border-[#ff073a]/30 border-[#ff073a]/20 shadow-[0_0_30px_rgba(255,7,58,0.12)]'
-                : isMaximized 
-                ? 'bottom-6 right-6 sm:bottom-24 w-[96vw] sm:w-[600px] h-[78vh] max-h-[750px] rounded-3xl' 
-                : 'bottom-6 right-6 sm:bottom-24 w-[92vw] sm:w-[420px] h-[580px] rounded-3xl'
+                ? 'bottom-5 right-5 w-72 h-14 rounded-full cursor-pointer hover:border-[#ff073a]/40'
+                : isMaximized
+                ? 'bottom-5 right-5 w-[calc(100vw-2.5rem)] sm:w-[600px] h-[78vh] max-h-[720px] rounded-3xl'
+                : 'bottom-5 right-5 w-[calc(100vw-2.5rem)] sm:w-[410px] h-[min(560px,calc(100dvh-100px))] rounded-3xl'
             }`}
             onClick={() => {
               if (isMinimized) setIsMinimized(false);
@@ -689,79 +823,8 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
             ) : (
               /* Expanded Full Chat Layout */
               <>
-                {/* AI Advertisement Popup Overlay with 3s Timer */}
-                <AnimatePresence>
-                  {showAdPopup && (
-                    <motion.div
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      className="absolute inset-0 bg-neutral-950/98 z-[110] flex flex-col items-center justify-center p-6 text-center select-none backdrop-blur-md"
-                    >
-                      {/* Ambient Red Glow Filter in Ad */}
-                      <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(255,7,58,0.18),transparent_65%)] pointer-events-none" />
 
-                      <div className="relative space-y-6 max-w-xs flex flex-col items-center">
-                        {/* Badge */}
-                        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#ff073a]/10 border border-[#ff073a]/30 text-[#ff073a] text-[10px] font-bold uppercase tracking-wider font-mono">
-                          <Sparkles className="w-3 h-3 text-[#ff073a] animate-pulse" />
-                          <span>Lithos AI Core v4.0 Pro</span>
-                        </div>
-
-                        {/* Centered Graphic */}
-                        <div className="relative w-16 h-16 flex items-center justify-center bg-gradient-to-tr from-[#ff073a] to-amber-500 rounded-3xl shadow-[0_0_35px_rgba(255,7,58,0.35)] overflow-hidden">
-                          <Cpu className="w-8 h-8 text-white animate-pulse" />
-                        </div>
-
-                        {/* Title & Desc */}
-                        <div className="space-y-2">
-                          <h4 className="text-white text-base font-bold tracking-tight font-sans">
-                            Quantum Subterranean Scanning
-                          </h4>
-                          <p className="text-neutral-400 text-xs leading-relaxed max-w-[240px]">
-                            Initializing ultra-high-res silicon crystal mapping & geological deep-time cores.
-                          </p>
-                        </div>
-
-                        {/* Interactive Stats Grid */}
-                        <div className="grid grid-cols-2 gap-2 w-full text-left">
-                          <div className="bg-neutral-900/60 border border-neutral-800/80 p-2.5 rounded-xl">
-                            <span className="text-[9px] text-neutral-500 font-mono block uppercase">Scan Rate</span>
-                            <span className="text-xs text-white font-bold font-mono">1.2T/sec</span>
-                          </div>
-                          <div className="bg-neutral-900/60 border border-neutral-800/80 p-2.5 rounded-xl">
-                            <span className="text-[9px] text-neutral-500 font-mono block uppercase">Accuracy</span>
-                            <span className="text-xs text-white font-bold font-mono">99.98%</span>
-                          </div>
-                        </div>
-
-                        {/* Close button & countdown info */}
-                        <div className="flex flex-col items-center gap-1.5 pt-2">
-                          <button 
-                            onClick={() => setShowAdPopup(false)}
-                            className="text-[10px] text-neutral-400 hover:text-white underline cursor-pointer transition-colors"
-                          >
-                            Skip Activation Ad
-                          </button>
-                          <span className="text-[9px] text-neutral-600 font-mono tracking-widest uppercase">
-                            Auto-closing in {Math.ceil((adProgress / 100) * 3)}s
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Shrinking progress bar timer line */}
-                      <div className="absolute bottom-0 left-0 right-0 h-1 bg-neutral-900">
-                        <div 
-                          className="h-full bg-gradient-to-r from-[#ff073a] to-amber-500 transition-all duration-[30ms] ease-linear"
-                          style={{ width: `${adProgress}%` }}
-                        />
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-
-                {/* Ambient Red Glow Filter */}
-                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-64 h-32 bg-gradient-to-b from-[#ff073a]/10 to-transparent rounded-full blur-2xl pointer-events-none" />
+                {/* Clean obsidian header backdrop */}
 
             {/* Header */}
             <div className="bg-neutral-950/80 p-4 border-b border-neutral-900 flex items-center justify-between relative z-10">
@@ -789,15 +852,20 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
               <div className="flex items-center gap-1">
                 <button
                   onClick={handleClearHistory}
-                  className="text-neutral-500 hover:text-white p-1.5 rounded-lg hover:bg-neutral-900 transition-colors cursor-pointer"
-                  title="Clear chat history"
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 ${
+                    confirmClear
+                      ? 'bg-[#ff073a]/20 text-[#ff073a] px-2 text-[9px] font-mono font-bold uppercase'
+                      : 'text-neutral-500 hover:text-white hover:bg-neutral-900'
+                  }`}
+                  title={confirmClear ? 'Click again to clear chat history' : 'Clear chat history'}
                 >
                   <Trash2 className="w-4 h-4" />
+                  {confirmClear && <span>Confirm</span>}
                 </button>
                 <button
                   onClick={() => setIsMaximized(!isMaximized)}
                   className="text-neutral-500 hover:text-white p-1.5 rounded-lg hover:bg-neutral-900 transition-colors cursor-pointer hidden sm:block"
-                  title={isMaximized ? "Toggle Maximize" : "Toggle Maximize"}
+                  title={isMaximized ? "Restore Window Size" : "Maximize Window"}
                 >
                   {isMaximized ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 </button>
@@ -828,8 +896,8 @@ export default function AIChatBot({ currentView = 'store', storeTab = 'catalog',
                   onChange={(e) => setSelectedModel(e.target.value as any)}
                   className="bg-neutral-950 text-neutral-300 border border-neutral-800 rounded px-1.5 py-0.5 outline-none focus:border-[#ff073a] transition-all cursor-pointer font-bold text-[9px]"
                 >
-                  <option value="gemini-3.5-flash">Gemini 3.5 Flash (Default)</option>
-                  <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro (Heavy Logic)</option>
+                  <option value="gemini-helium">Gemini Helium (Default)</option>
+                  <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite (Fast)</option>
                   <option value="offline">Local Offline Engine</option>
                 </select>
               </div>

@@ -7,8 +7,20 @@ interface ProductSkeletonProps extends React.SVGProps<SVGSVGElement> {
 export const ProductSkeleton: React.FC<ProductSkeletonProps> = ({ category, ...props }) => {
   const cat = category?.toLowerCase() || '';
 
-  // Generic box skeleton for unknown categories
-  if (!cat) {
+  // Generic box skeleton for unknown or general peripheral categories
+  const isSpecialized =
+    cat.includes('processor') ||
+    cat.includes('graphics') ||
+    cat.includes('gpu') ||
+    cat.includes('cooler') ||
+    cat.includes('motherboard') ||
+    cat.includes('storage') ||
+    cat.includes('ssd') ||
+    cat.includes('hdd') ||
+    cat.includes('ram') ||
+    cat.includes('memory');
+
+  if (!cat || !isSpecialized) {
     return (
       <svg
         viewBox="0 0 400 400"
